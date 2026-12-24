@@ -1,0 +1,161 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One run at a time: two runs committing renders at once fight over the same branch.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Unpack the signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.INKSYNC_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "no signing key secret"; exit 1; fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > app/inksync-signing.jks
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build release APK
+        env:
+          INKSYNC_KEYSTORE: inksync-signing.jks
+          INKSYNC_STORE_PASSWORD: ${{ secrets.INKSYNC_STORE_PASSWORD }}
+          INKSYNC_KEY_ALIAS: ${{ secrets.INKSYNC_KEY_ALIAS }}
+          INKSYNC_KEY_PASSWORD: ${{ secrets.INKSYNC_KEY_PASSWORD }}
+        run: |
+          set +e
+          gradle :app:assembleRelease --no-daemon --stacktrace > /tmp/build.log 2>&1
+          rc=$?
+          grep -nE -A4 "^e: |Unresolved reference|error:|What went wrong|FAILED|Caused by|Execution failed" /tmp/build.log \
+            | grep -v "daemon has terminated" | head -120 > /tmp/errs.txt
+          if [ ! -s /tmp/errs.txt ]; then tail -n 60 /tmp/build.log > /tmp/errs.txt; fi
+          cat /tmp/errs.txt
+          {
+            echo "### Build result: exit $rc"
+            echo '```'
+            cat /tmp/errs.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Verify the APK signature
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "apk: $APK"
+          "$BT/apksigner" verify --print-certs "$APK" > /tmp/sig.txt 2>&1 || true
+          "$BT/aapt2" dump badging "$APK" 2>/dev/null | head -3 >> /tmp/sig.txt || true
+          cat /tmp/sig.txt
+          {
+            echo "### APK signature and version"
+            echo '```'
+            cat /tmp/sig.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check the release APK can launch
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          {
+            echo "### Release APK launch check"
+            echo '```'
+            "$BT/aapt2" dump badging "$APK" 2>/dev/null | grep -E "^package:|launchable-activity:|application-debuggable" || true
+            echo "dex files:"
+            unzip -l "$APK" | grep -E "classes.*\\.dex" | awk '{print $4, $1}'
+            echo "app classes kept by R8:"
+            for c in MainActivity AppRoot LibraryScreen NotebookScreen AppState InkJson Update StorageKt; do
+              n=$(unzip -p "$APK" classes.dex 2>/dev/null | strings | grep -c "Lcom/ramez/inksync/$c;" || true)
+              echo "  $c: $n"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the codec parity test
+        run: |
+          set +e
+          gradle :app:testDebugUnitTest --tests 'com.ramez.inksync.CodecParityTest' --tests 'com.ramez.inksync.AtomicSaveAndroidTest' --no-daemon --stacktrace > /tmp/parity.log 2>&1
+          rc=$?
+          grep -nE -A4 "^e: |Unresolved reference|What went wrong|FAILED|tests completed" /tmp/parity.log | head -50 > /tmp/perrs.txt
+          if [ ! -s /tmp/perrs.txt ]; then tail -n 40 /tmp/parity.log > /tmp/perrs.txt; fi
+          cat /tmp/perrs.txt
+          {
+            echo "### Codec parity: exit $rc"
+            echo '```'
+            cat /tmp/perrs.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      # The renders below are recorded with continue-on-error, so an assertion failure in an app
+      # unit test would otherwise pass silently and ship. This step is the gate: every app test runs
+      # here, and the build stops when one of them fails.
+      - name: Run the app unit tests
+        run: |
+          set +e
+          gradle :app:testDebugUnitTest --no-daemon --stacktrace > /tmp/apptests.log 2>&1
+          rc=$?
+          grep -nE -A4 "FAILED|tests completed|^e: |Unresolved reference" /tmp/apptests.log | head -60 > /tmp/aerrs.txt
+          # A failing assertion only names itself in the JUnit XML, so the message (which says what
+          # was expected and why) goes in the summary too, not just the file and line.
+          if [ $rc -ne 0 ]; then
+            for f in app/build/test-results/testDebugUnitTest/*.xml; do
+              [ -f "$f" ] || continue
+              grep -B1 -A8 "<failure" "$f" | head -60 >> /tmp/aerrs.txt || true
+            done
+          fi
+          if [ ! -s /tmp/aerrs.txt ]; then tail -n 30 /tmp/apptests.log > /tmp/aerrs.txt; fi
+          cat /tmp/aerrs.txt
+          {
+            echo "### App unit tests: exit $rc"
+            echo '```'
+            cat /tmp/aerrs.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Record screen renders at panel size
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          set +e
+          gradle :app:recordPaparazziDebug --no-daemon --stacktrace > /tmp/render.log 2>&1
+          rrc=$?
+          grep -nE -A4 "^e: |Unresolved reference|error:|What went wrong|FAILED|Caused by|Execution failed" /tmp/render.log \
+            | grep -v "daemon has terminated" | head -40 > /tmp/rerrs.txt || true
+          echo "render exit: $rrc" >> /tmp/rerrs.txt
+          cat /tmp/rerrs.txt
+          python3 -c "import glob,xml.etree.ElementTree as ET;[print(tc.get('classname'),tc.get('name'),'::',(fl.get('message') or '')[:700].replace(chr(10),' | '),'---') for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')) for tc in ET.parse(f).getroot().iter('testcase') for fl in tc.findall('failure')]" > /tmp/rxml.txt 2>&1 || true
+          grep -nE "Exception|expected|AssertionError" /tmp/render.log | head -20 >> /tmp/rxml.txt 2>/dev/null || true
+          head -60 /tmp/rxml.txt
+          {
+            echo "### Render errors"
+            echo '```'
+            cat /tmp/rerrs.txt
+            echo '```'
+            echo "### Render test failures"
+            echo '```'
+            head -60 /tmp/rxml.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          true
+      - name: Upload renders and APK as artifacts
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: inksync-build
+          path: |
+            app/src/test/snapshots/images/**
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
