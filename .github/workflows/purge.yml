@@ -40,8 +40,8 @@ jobs:
           git rev-list --objects --all | grep -c "$(basename '${{ inputs.path }}')" || true
 
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          git branch -f main HEAD
-          git push --force origin main
+          # HEAD is on main here, so main cannot be moved with `git branch -f`; push HEAD into it.
+          git push --force origin HEAD:refs/heads/main
           git push --force origin --tags
           echo "pushed: $(git rev-parse HEAD)"
           {
