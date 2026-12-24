@@ -170,7 +170,8 @@ jobs:
           if git diff --cached --quiet; then
             echo "no render changes"
           else
-            git commit -m "renders: record screen renders for $GITHUB_SHA [skip ci]" && git push
+            git commit -m "renders: record screen renders for $GITHUB_SHA [skip ci]"
+            git push origin HEAD:main
           fi
 
       - name: Upload renders and APK as artifacts
