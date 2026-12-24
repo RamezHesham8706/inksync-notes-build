@@ -150,6 +150,29 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           true
+      # The recorded renders are the only way a human can see what the tablet will show, and an
+      # artifact zip is not a link anyone can open. They land in renders/ so the app's own screens
+      # are readable from the repo. The commit carries [skip ci], and the job skips that message, so
+      # publishing renders cannot start another build.
+      - name: Publish the recorded renders in the repo
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          mkdir -p renders
+          find app/src/test/snapshots/images -name '*.png' -exec cp -f {} renders/ \; 2>/dev/null
+          n=$(ls renders/*.png 2>/dev/null | wc -l)
+          echo "renders: $n png"
+          if [ "$n" -eq 0 ]; then exit 0; fi
+          git config user.name "inksync-ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add renders
+          if git diff --cached --quiet; then
+            echo "no render changes"
+          else
+            git commit -m "renders: record screen renders for $GITHUB_SHA [skip ci]" && git push
+          fi
+
       - name: Upload renders and APK as artifacts
         if: always()
         uses: actions/upload-artifact@v5
