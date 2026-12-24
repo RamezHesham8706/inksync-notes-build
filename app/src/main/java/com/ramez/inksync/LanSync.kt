@@ -122,10 +122,12 @@ class SyncReceiver(
             drain(input, length)
             wrongCodes++
             if (wrongCodes >= LanSync.MAX_WRONG_CODES) {
-                reply(client, "ERR Too many wrong codes. Receiving stopped - press Start receiving again on the tablet.")
+                // Stop and say why *before* the answer goes out: the sender only reads its reply once
+                // the state is already settled, so the screen and the sender can never disagree.
                 stop()
                 // After stop(), so the reason stays on the screen instead of "Receiving is off".
                 status = "Stopped after ${LanSync.MAX_WRONG_CODES} wrong codes"
+                reply(client, "ERR Too many wrong codes. Receiving stopped - press Start receiving again on the tablet.")
                 return
             }
             val left = LanSync.MAX_WRONG_CODES - wrongCodes
