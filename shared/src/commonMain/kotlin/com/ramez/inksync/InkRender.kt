@@ -157,8 +157,8 @@ fun strokeWidths(s: Stroke): FloatArray {
     for (i in 0 until n) {
         val w = when (s.pen) {
             PenType.Ballpoint -> base
-            PenType.Fountain -> base * (0.45f + 0.55f * slowness(i)) * taper(i, 2.2f * UNITS_PER_MM)
-            PenType.Brush -> base * 1.35f * (0.35f + 0.65f * slowness(i)) * taper(i, 4.5f * UNITS_PER_MM)
+            PenType.Fountain -> base * (0.66f + 0.34f * slowness(i)) * taper(i, 2.2f * UNITS_PER_MM)
+            PenType.Brush -> base * 1.55f * (0.62f + 0.38f * slowness(i)) * taper(i, 4.5f * UNITS_PER_MM)
             PenType.Pencil -> {
                 // Graphite is thin and never even: a fixed, repeating wobble, so a render is the same
                 // every time instead of flickering between draws.
