@@ -1,0 +1,75 @@
+name: release
+
+# Publishes an APK that already passed CI. It never runs on a push: it exists so that the moment a
+# release is approved, one button publishes the exact artifact the green build produced.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (v0.4.9 or build-38)"
+        required: true
+        default: "v0.4.9"
+      prerelease:
+        description: "Mark it as a pre-release (true while the tablet has not confirmed it)"
+        required: true
+        default: "true"
+      build_run_id:
+        description: "Build run id to take the APK from (empty = newest green build)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Take the APK from the newest green build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          RUN="${{ inputs.build_run_id }}"
+          if [ -z "$RUN" ]; then
+            RUN=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=build.yml --status=success \
+                  --limit=1 --json databaseId -q '.[0].databaseId')
+          fi
+          echo "run: $RUN"
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" -n inksync-build -D /tmp/art
+          APK=$(find /tmp/art -name '*.apk' | head -1)
+          echo "apk: $APK"
+          cp "$APK" /tmp/inksync-notes.apk
+          sha256sum /tmp/inksync-notes.apk | tee /tmp/apk.sha256
+          ls -l /tmp/inksync-notes.apk
+          {
+            echo "### Release ${{ inputs.tag }}"
+            echo '```'
+            cat /tmp/apk.sha256
+            ls -l /tmp/inksync-notes.apk
+            echo "from build run $RUN"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create the release with the APK attached
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES=/tmp/notes.md
+          {
+            echo "InkSync Notes 0.4.9 (versionCode 38)"
+            echo ""
+            echo "- zoom and pan stay inside the page, and a pinch keeps the finger midpoint anchored"
+            echo "- the five pens now draw five different lines (fountain, calligraphy, brush, ballpoint, pencil)"
+            echo "- the page is the deepest layer: the toolbar and page strip always stay on top"
+            echo ""
+            echo "sha256: $(cut -d' ' -f1 /tmp/apk.sha256)"
+            echo "size: $(stat -c%s /tmp/inksync-notes.apk) bytes"
+          } > "$NOTES"
+          FLAGS=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then FLAGS="--prerelease"; fi
+          gh release create "${{ inputs.tag }}" /tmp/inksync-notes.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "InkSync Notes ${{ inputs.tag }}" \
+            --notes-file "$NOTES" $FLAGS
