@@ -9,21 +9,20 @@ import org.junit.Test
 import java.io.File
 
 /**
- * A real lecture handout, not a PDF written for the test: an MIT OCW 8.03 lecture with equations,
- * dense and nearly empty pages, and an embedded font. This is the shape of the PDF the tablet will
- * actually search, so extraction is checked against it rather than against tidy made-up text.
+ * Searching a whole PDF, on a document shaped like a lecture handout: several pages, a heading,
+ * equations written as text, a page that is nearly empty, and a credit line at the end.
+ *
+ * The PDF is built by the test itself (see [LecturePdf]) instead of being committed. A real handout
+ * is somebody else's document; what the app has to cope with is the shape, not the words.
  */
 class RealLecturePdfTest {
 
     @get:Rule
     val paparazzi = Paparazzi(deviceConfig = DeviceConfig.PIXEL_5)
 
-    /** The fixture is committed under src/test/resources; the name is whatever the upload gave it. */
-    private fun fixture(): File {
-        val f = File("src/test/resources").listFiles()?.firstOrNull { it.name.endsWith(".pdf") }
-        assertTrue("the lecture PDF fixture is in src/test/resources", f != null)
-        return f!!
-    }
+    /** Built fresh on every run, in the temp dir, so nothing third-party lives in the repository. */
+    private fun fixture(): File =
+        LecturePdf.write(File(System.getProperty("java.io.tmpdir"), "inksync-lecture-fixture"))
 
     private fun pages(): List<String> {
         PdfText.init(paparazzi.context)
@@ -38,7 +37,7 @@ class RealLecturePdfTest {
         assertEquals("the deck has six pages", 6, pages.size)
         assertTrue("the first page opens the lecture", pages[0].contains("Lecture 9"))
         assertTrue("the boundary conditions are in the deck", pages.any { it.contains("Boundary conditions") })
-        assertTrue("the last page is the OCW credit", pages.last().contains("MIT OpenCourseWare"))
+        assertTrue("the last page is the credit", pages.last().contains("MIT OpenCourseWare"))
         assertTrue("the equations come through as text", pages.any { it.contains("wave equation") })
     }
 
